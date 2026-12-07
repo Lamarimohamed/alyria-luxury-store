@@ -1,0 +1,10 @@
+{
+  "description": "Shop ALYRIA women’s footwear with easy cash-on-delivery ordering across Algeria, while store admins manage products, orders, delivery rates, and storefront settings.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
