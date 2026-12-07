@@ -1,23 +1,37 @@
-'use client'
-
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { storeApi } from '@/lib/api'
 import type { Locale } from '@/lib/i18n'
 import { normalizeOrderSource, type OrderSource } from '@/lib/traffic-source'
+import type { StoreProduct, StoreSettings, StoreWilaya } from '@/lib/types'
 
-export interface BagItem {
-  key: string
-  productId: string
-  slug: string
-  name: string
-  nameAr: string
-  nameEn: string
-  imageUrl: string
-  imageAlt: string
-  color: string
-  colorHex: string
-  size: string
-  price: number
-  quantity: number
+export const DEFAULT_SETTINGS: StoreSettings = {
+  id: 1,
+  announcement_fr: 'Livraison disponible 58 Wilayas • Paiement à la livraison',
+  announcement_ar: 'التوصيل متوفر لـ 58 ولاية • الدفع عند الاستلام',
+  announcement_en: 'Delivery available across all 58 Wilayas • Cash on Delivery',
+  hero_eyebrow_fr: 'COLLECTION AUTOMNE — HIVER',
+  hero_eyebrow_ar: 'تشكيلة الخريف والشتاء',
+  hero_eyebrow_en: 'AUTUMN — WINTER EDIT',
+  hero_title_fr: "L'Élégance à Chaque Pas",
+  hero_title_ar: 'الأناقة في كل خطوة',
+  hero_title_en: 'Quiet Elegance in Every Step',
+  hero_subtitle_fr:
+    'Bottines en cuir lisse, daim velouté et finitions dorées — des silhouettes intemporelles livrées dans les 58 wilayas.',
+  hero_subtitle_ar:
+    'أحذية نسائية راقية من الجلد والشمواه الفاخر بتفاصيل ذهبية ناعمة — توصيل سريع إلى 58 ولاية.',
+  hero_subtitle_en:
+    'Sculpted calfskin boots, velvety suede mules, and brushed gold hardware — delivered across all 58 Algerian Wilayas.',
+  hero_cta_fr: 'Découvrir la Collection',
+  hero_cta_ar: 'اكتشفي التشكيلة',
+  hero_cta_en: 'Explore the Collection',
+  hero_r2_key: null,
+  logo_r2_key: null,
+  hero_url: null,
+  logo_url: null,
+  whatsapp_number: '213550123456',
+  instagram_url: 'https://www.instagram.com/alyria.world/',
+  email: 'contact@alyria.world',
+  meta_pixel_id: null,
 }
 
 interface StorefrontContextValue {
@@ -25,21 +39,17 @@ interface StorefrontContextValue {
   setLocale: (next: Locale) => void
   isRtl: boolean
   trafficSource: OrderSource
-  bagItems: BagItem[]
-  bagCount: number
-  bagSubtotal: number
-  bagOpen: boolean
-  setBagOpen: (open: boolean) => void
-  addToBag: (item: Omit<BagItem, 'key'>) => void
-  updateBagQuantity: (key: string, quantity: number) => void
-  removeFromBag: (key: string) => void
-  clearBag: () => void
+  products: StoreProduct[]
+  wilayas: StoreWilaya[]
+  settings: StoreSettings
+  loading: boolean
+  error: string | null
+  refreshBootstrap: () => Promise<void>
 }
 
 const StorefrontContext = createContext<StorefrontContextValue | null>(null)
 
 const LOCALE_STORAGE_KEY = 'alyria-locale'
-const BAG_STORAGE_KEY = 'alyria-bag-v1'
 const SOURCE_STORAGE_KEY = 'alyria-traffic-source'
 
 function detectTrafficSourceFromWindow(): OrderSource | null {
@@ -49,126 +59,83 @@ function detectTrafficSourceFromWindow(): OrderSource | null {
     if (utmSource && utmSource.trim()) {
       return normalizeOrderSource(utmSource)
     }
-    if (params.has('fbclid')) {
-      return 'fb'
-    }
+    if (params.has('fbclid')) return 'fb'
     const ref = (document.referrer || '').toLowerCase()
     if (ref.includes('instagram.com') || ref.includes('l.instagram.com')) return 'ig'
     if (ref.includes('facebook.com') || ref.includes('fb.com') || ref.includes('m.facebook.com')) {
       return 'fb'
     }
   } catch {
-    // Ignore URL/referrer read errors
+    // Ignore URL/referrer errors
   }
   return null
 }
 
 export function StorefrontProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>('fr')
-  const [trafficSource, setTrafficSource] = useState<OrderSource>('direct')
-  const [bagItems, setBagItems] = useState<BagItem[]>([])
-  const [bagOpen, setBagOpen] = useState(false)
-  const [hydrated, setHydrated] = useState(false)
-
-  useEffect(() => {
+  const [locale, setLocaleState] = useState<Locale>(() => {
     try {
-      const storedLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY)
-      if (storedLocale === 'fr' || storedLocale === 'ar' || storedLocale === 'en') {
-        setLocaleState(storedLocale)
-      }
-      const storedBag = window.localStorage.getItem(BAG_STORAGE_KEY)
-      if (storedBag) {
-        const parsed = JSON.parse(storedBag)
-        if (Array.isArray(parsed)) {
-          setBagItems(parsed)
-        }
-      }
-      const detectedSource = detectTrafficSourceFromWindow()
-      if (detectedSource) {
-        setTrafficSource(detectedSource)
-        window.sessionStorage.setItem(SOURCE_STORAGE_KEY, detectedSource)
-      } else {
-        const storedSource = window.sessionStorage.getItem(SOURCE_STORAGE_KEY)
-        if (storedSource) {
-          setTrafficSource(normalizeOrderSource(storedSource))
-        }
-      }
+      const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY)
+      if (stored === 'fr' || stored === 'ar' || stored === 'en') return stored
     } catch {
       // Ignore storage access errors
     }
-    setHydrated(true)
+    return 'fr'
+  })
+
+  const [trafficSource, setTrafficSource] = useState<OrderSource>('direct')
+  const [products, setProducts] = useState<StoreProduct[]>([])
+  const [wilayas, setWilayas] = useState<StoreWilaya[]>([])
+  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  const refreshBootstrap = useCallback(async () => {
+    try {
+      const data = await storeApi.bootstrap()
+      setProducts(data.products ?? [])
+      setWilayas(data.wilayas ?? [])
+      if (data.settings) setSettings(data.settings)
+      setError(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur de chargement de la boutique.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshBootstrap()
+  }, [refreshBootstrap])
+
+  useEffect(() => {
+    try {
+      const detected = detectTrafficSourceFromWindow()
+      if (detected) {
+        setTrafficSource(detected)
+        window.sessionStorage.setItem(SOURCE_STORAGE_KEY, detected)
+      } else {
+        const stored = window.sessionStorage.getItem(SOURCE_STORAGE_KEY)
+        if (stored) setTrafficSource(normalizeOrderSource(stored))
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }, [])
 
   useEffect(() => {
     const isRtl = locale === 'ar'
     document.documentElement.lang = locale
     document.documentElement.dir = isRtl ? 'rtl' : 'ltr'
-    if (hydrated) {
-      try {
-        window.localStorage.setItem(LOCALE_STORAGE_KEY, locale)
-      } catch {
-        // Ignore storage write errors
-      }
-    }
-  }, [locale, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
     try {
-      window.localStorage.setItem(BAG_STORAGE_KEY, JSON.stringify(bagItems))
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale)
     } catch {
-      // Ignore storage write errors
+      // Ignore storage errors
     }
-  }, [bagItems, hydrated])
+  }, [locale])
 
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next)
   }, [])
-
-  const addToBag = useCallback((incoming: Omit<BagItem, 'key'>) => {
-    const key = `${incoming.productId}::${incoming.color}::${incoming.size}`
-    setBagItems((prev) => {
-      const existing = prev.find((item) => item.key === key)
-      if (existing) {
-        return prev.map((item) =>
-          item.key === key
-            ? { ...item, quantity: Math.min(10, item.quantity + incoming.quantity) }
-            : item,
-        )
-      }
-      return [...prev, { ...incoming, key }]
-    })
-  }, [])
-
-  const updateBagQuantity = useCallback((key: string, quantity: number) => {
-    if (quantity <= 0) {
-      setBagItems((prev) => prev.filter((item) => item.key !== key))
-      return
-    }
-    setBagItems((prev) =>
-      prev.map((item) =>
-        item.key === key ? { ...item, quantity: Math.min(10, quantity) } : item,
-      ),
-    )
-  }, [])
-
-  const removeFromBag = useCallback((key: string) => {
-    setBagItems((prev) => prev.filter((item) => item.key !== key))
-  }, [])
-
-  const clearBag = useCallback(() => {
-    setBagItems([])
-  }, [])
-
-  const bagCount = useMemo(
-    () => bagItems.reduce((sum, item) => sum + item.quantity, 0),
-    [bagItems],
-  )
-
-  const bagSubtotal = useMemo(
-    () => bagItems.reduce((sum, item) => sum + item.price * item.quantity, 0),
-    [bagItems],
-  )
 
   const value = useMemo<StorefrontContextValue>(
     () => ({
@@ -176,29 +143,14 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
       setLocale,
       isRtl: locale === 'ar',
       trafficSource,
-      bagItems,
-      bagCount,
-      bagSubtotal,
-      bagOpen,
-      setBagOpen,
-      addToBag,
-      updateBagQuantity,
-      removeFromBag,
-      clearBag,
+      products,
+      wilayas,
+      settings,
+      loading,
+      error,
+      refreshBootstrap,
     }),
-    [
-      locale,
-      setLocale,
-      trafficSource,
-      bagItems,
-      bagCount,
-      bagSubtotal,
-      bagOpen,
-      addToBag,
-      updateBagQuantity,
-      removeFromBag,
-      clearBag,
-    ],
+    [locale, setLocale, trafficSource, products, wilayas, settings, loading, error, refreshBootstrap],
   )
 
   return <StorefrontContext.Provider value={value}>{children}</StorefrontContext.Provider>
@@ -206,8 +158,6 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
 
 export function useStorefront() {
   const ctx = useContext(StorefrontContext)
-  if (!ctx) {
-    throw new Error('useStorefront must be used within StorefrontProvider')
-  }
+  if (!ctx) throw new Error('useStorefront must be used within StorefrontProvider')
   return ctx
 }

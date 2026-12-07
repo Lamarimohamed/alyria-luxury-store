@@ -1,22 +1,26 @@
-'use client'
-
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import Image from 'next/image'
-import Link from 'next/link'
-import { Check, ChevronLeft, ChevronRight, ShoppingBag } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-react'
 import { formatDZD } from '@/lib/format'
 import { BADGE_LABELS, MATERIAL_LABELS, UI_COPY } from '@/lib/i18n'
 import { trackMetaViewContent } from '@/lib/meta-pixel'
-import type { StorefrontProduct, StorefrontWilaya } from '@/lib/storefront-data'
+import { EU_SIZES, type StoreProduct, type StoreWilaya } from '@/lib/types'
 import { CodOrderForm } from './CodOrderForm'
 import { useStorefront } from './StorefrontProvider'
 
 interface ProductDetailViewProps {
-  product: StorefrontProduct
-  wilayas: StorefrontWilaya[]
+  product: StoreProduct
+  wilayas: StoreWilaya[]
   whatsappNumber: string
   isModal?: boolean
   onCloseModal?: () => void
+}
+
+interface ColorGroup {
+  nameFr: string
+  nameAr: string
+  nameEn: string
+  hex: string
 }
 
 export function ProductDetailView({
@@ -26,44 +30,98 @@ export function ProductDetailView({
   isModal = false,
   onCloseModal,
 }: ProductDetailViewProps) {
-  const { locale, addToBag, setBagOpen } = useStorefront()
+  const { locale } = useStorefront()
   const copy = UI_COPY[locale]
 
+  const colors = useMemo<ColorGroup[]>(() => {
+    const map = new Map<string, ColorGroup>()
+    for (const v of product.variants) {
+      if (!map.has(v.color_name_fr)) {
+        map.set(v.color_name_fr, {
+          nameFr: v.color_name_fr,
+          nameAr: v.color_name_ar || v.color_name_fr,
+          nameEn: v.color_name_en || v.color_name_fr,
+          hex: v.color_hex || '#141414',
+        })
+      }
+    }
+    return Array.from(map.values())
+  }, [product.variants])
+
   const [activeImageIdx, setActiveImageIdx] = useState(0)
-  const [selectedColorIdx, setSelectedColorIdx] = useState(0)
-  const firstAvailableSize = useMemo(
-    () => product.sizes.find((s) => s.inStock)?.size ?? '',
-    [product.sizes],
-  )
-  const [selectedSize, setSelectedSize] = useState<string>(firstAvailableSize)
-  const [justAdded, setJustAdded] = useState(false)
+  const [selectedColorFr, setSelectedColorFr] = useState<string>(colors[0]?.nameFr ?? '')
+  const [quantity, setQuantity] = useState(1)
   const touchStartX = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (colors.length > 0 && !colors.some((c) => c.nameFr === selectedColorFr)) {
+      setSelectedColorFr(colors[0].nameFr)
+    }
+  }, [colors, selectedColorFr])
+
+  const variantsForColor = useMemo(
+    () => product.variants.filter((v) => v.color_name_fr === selectedColorFr),
+    [product.variants, selectedColorFr],
+  )
+
+  const firstAvailableSize = useMemo(
+    () => variantsForColor.find((v) => v.stock_quantity > 0)?.size_eu ?? null,
+    [variantsForColor],
+  )
+
+  const [selectedSize, setSelectedSize] = useState<number | null>(firstAvailableSize)
+
+  useEffect(() => {
+    const stillAvailable = variantsForColor.some(
+      (v) => v.size_eu === selectedSize && v.stock_quantity > 0,
+    )
+    if (!stillAvailable) {
+      setSelectedSize(firstAvailableSize)
+    }
+  }, [variantsForColor, selectedSize, firstAvailableSize])
+
+  const activeVariant = useMemo(
+    () =>
+      variantsForColor.find((v) => v.size_eu === selectedSize && v.stock_quantity > 0) ?? null,
+    [variantsForColor, selectedSize],
+  )
+
+  useEffect(() => {
+    if (activeVariant && quantity > activeVariant.stock_quantity) {
+      setQuantity(Math.max(1, activeVariant.stock_quantity))
+    }
+  }, [activeVariant, quantity])
 
   useEffect(() => {
     trackMetaViewContent({
       id: product.id,
-      name: product.name,
+      name: product.name_fr,
       category: product.category,
-      price: product.price,
+      price: product.price_dzd,
     })
-  }, [product.id, product.name, product.category, product.price])
+  }, [product.id, product.name_fr, product.category, product.price_dzd])
 
   const localizedName =
-    locale === 'ar' ? product.nameAr : locale === 'en' ? product.nameEn : product.name
+    locale === 'ar'
+      ? product.name_ar || product.name_fr
+      : locale === 'en'
+        ? product.name_en || product.name_fr
+        : product.name_fr
+
   const localizedDesc =
     locale === 'ar'
-      ? product.descriptionAr
+      ? product.description_ar || product.description_fr
       : locale === 'en'
-        ? product.descriptionEn
-        : product.description
+        ? product.description_en || product.description_fr
+        : product.description_fr
 
-  const activeColor = product.colors[selectedColorIdx] ?? product.colors[0]
+  const activeColor = colors.find((c) => c.nameFr === selectedColorFr) ?? colors[0]
   const localizedColorName = activeColor
     ? locale === 'ar'
       ? activeColor.nameAr
       : locale === 'en'
         ? activeColor.nameEn
-        : activeColor.name
+        : activeColor.nameFr
     : ''
 
   const images = product.images
@@ -96,47 +154,9 @@ export function ProductDetailView({
     touchStartX.current = null
   }
 
-  const handleAddToBag = () => {
-    if (!selectedSize || !activeColor) return
-    addToBag({
-      productId: product.id,
-      slug: product.slug,
-      name: product.name,
-      nameAr: product.nameAr,
-      nameEn: product.nameEn,
-      imageUrl: images[0]?.url ?? '',
-      imageAlt: images[0]?.alt ?? product.name,
-      color: activeColor.name,
-      colorHex: activeColor.hex,
-      size: selectedSize,
-      price: product.price,
-      quantity: 1,
-    })
-    setJustAdded(true)
-    window.setTimeout(() => setJustAdded(false), 1800)
-    if (isModal && onCloseModal) {
-      onCloseModal()
-      setBagOpen(true)
-    }
-  }
-
-  const orderItems = useMemo(
-    () => [
-      {
-        productId: product.id,
-        productName: product.name,
-        color: activeColor?.name ?? 'Noir',
-        size: selectedSize,
-        quantity: 1,
-        unitPrice: product.price,
-      },
-    ],
-    [product.id, product.name, product.price, activeColor, selectedSize],
-  )
-
   return (
     <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:gap-12">
-      {/* Gallery column */}
+      {/* Gallery column (strict 3:4 photography) */}
       <div className="lg:col-span-6">
         <div className="lg:sticky lg:top-24">
           <div
@@ -145,17 +165,17 @@ export function ProductDetailView({
             className="relative aspect-[3/4] w-full overflow-hidden border border-sand bg-linen"
           >
             {activeImage ? (
-              <Image
+              <img
                 src={activeImage.url}
-                alt={activeImage.alt || localizedName}
-                fill
-                sizes="(max-width: 1024px) 100vw, 50vw"
-                priority={!isModal}
-                className="object-cover"
+                alt={localizedName}
+                className="h-full w-full object-cover"
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center text-xs uppercase tracking-[0.2em] text-taupe">
-                ALYRIA
+              <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs uppercase tracking-[0.22em] text-taupe">
+                <span className="font-serif text-3xl font-light tracking-[0.28em] text-charcoal/30">
+                  ALYRIA
+                </span>
+                <span className="text-[10px]">Photo studio bientôt disponible</span>
               </div>
             )}
 
@@ -200,12 +220,11 @@ export function ProductDetailView({
                       : 'border-sand opacity-70 hover:opacity-100'
                   }`}
                 >
-                  <Image
+                  <img
                     src={img.url}
-                    alt={img.alt || `${localizedName} ${idx + 1}`}
-                    fill
-                    sizes="120px"
-                    className="object-cover"
+                    alt={`${localizedName} ${idx + 1}`}
+                    loading="lazy"
+                    className="h-full w-full object-cover"
                   />
                 </button>
               ))}
@@ -228,11 +247,11 @@ export function ProductDetailView({
 
           <div className="mt-3 flex items-baseline gap-3">
             <span className="text-xl font-medium tracking-wide text-charcoal tabular-nums">
-              {formatDZD(product.price, locale)}
+              {formatDZD(product.price_dzd, locale)}
             </span>
-            {product.oldPrice && product.oldPrice > product.price && (
+            {product.compare_at_price_dzd && product.compare_at_price_dzd > product.price_dzd && (
               <span className="text-sm text-taupe line-through tabular-nums">
-                {formatDZD(product.oldPrice, locale)}
+                {formatDZD(product.compare_at_price_dzd, locale)}
               </span>
             )}
           </div>
@@ -244,10 +263,10 @@ export function ProductDetailView({
               <strong className="font-medium text-charcoal">{copy.materialLabel} :</strong>{' '}
               {materialLabel}
             </span>
-            {product.heelHeight && (
+            {product.heel_height && (
               <span>
                 <strong className="font-medium text-charcoal">{copy.heelLabel} :</strong>{' '}
-                {product.heelHeight}
+                {product.heel_height}
               </span>
             )}
           </div>
@@ -255,7 +274,7 @@ export function ProductDetailView({
           {isModal && (
             <div className="mt-3">
               <Link
-                href={`/produits/${product.slug}`}
+                to={`/produits/${product.slug}`}
                 onClick={onCloseModal}
                 className="text-[11px] uppercase tracking-[0.16em] text-taupe underline decoration-sand underline-offset-4 transition-colors hover:text-charcoal"
               >
@@ -266,22 +285,22 @@ export function ProductDetailView({
         </div>
 
         {/* Color selector */}
-        {product.colors.length > 0 && (
+        {colors.length > 0 && (
           <div className="border-b border-sand py-5">
             <div className="mb-3 flex items-center justify-between text-xs">
               <span className="uppercase tracking-[0.16em] text-taupe">{copy.colorLabel}</span>
               <span className="font-medium text-charcoal">{localizedColorName}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
-              {product.colors.map((color, idx) => {
-                const isSelected = idx === selectedColorIdx
+              {colors.map((color) => {
+                const isSelected = color.nameFr === selectedColorFr
                 return (
                   <button
-                    key={color.id || color.name}
+                    key={color.nameFr}
                     type="button"
-                    onClick={() => setSelectedColorIdx(idx)}
-                    aria-label={color.name}
-                    title={color.name}
+                    onClick={() => setSelectedColorFr(color.nameFr)}
+                    aria-label={color.nameFr}
+                    title={color.nameFr}
                     className={`flex h-8 w-8 items-center justify-center border p-0.5 transition-colors ${
                       isSelected ? 'border-charcoal' : 'border-sand hover:border-taupe'
                     }`}
@@ -297,7 +316,7 @@ export function ProductDetailView({
           </div>
         )}
 
-        {/* EU Size selector */}
+        {/* EU Size selector (36-41, crossing out 0-stock sizes) */}
         <div className="py-5">
           <div className="mb-3 flex items-center justify-between text-xs">
             <span className="uppercase tracking-[0.16em] text-taupe">{copy.sizeLabel}</span>
@@ -306,55 +325,76 @@ export function ProductDetailView({
             )}
           </div>
           <div className="grid grid-cols-6 gap-2">
-            {product.sizes.map((entry) => {
-              const isSelected = selectedSize === entry.size
+            {EU_SIZES.map((sz) => {
+              const variant = variantsForColor.find((v) => v.size_eu === sz)
+              const inStock = Boolean(variant && variant.stock_quantity > 0)
+              const isSelected = selectedSize === sz && inStock
               return (
                 <button
-                  key={entry.id || entry.size}
+                  key={sz}
                   type="button"
-                  disabled={!entry.inStock}
-                  onClick={() => setSelectedSize(entry.size)}
+                  disabled={!inStock}
+                  onClick={() => setSelectedSize(sz)}
                   className={`relative border py-2.5 text-xs font-medium tabular-nums transition-colors ${
-                    !entry.inStock
+                    !inStock
                       ? 'cursor-not-allowed border-sand bg-linen/50 text-taupe/45 line-through'
                       : isSelected
                         ? 'border-charcoal bg-charcoal text-white'
                         : 'border-sand bg-white text-charcoal hover:border-charcoal'
                   }`}
                 >
-                  {entry.size}
+                  {sz}
                 </button>
               )
             })}
           </div>
 
-          <button
-            type="button"
-            disabled={!selectedSize}
-            onClick={handleAddToBag}
-            className="mt-4 flex w-full items-center justify-center gap-2 border border-sand bg-linen px-4 py-2.5 text-[11px] font-medium uppercase tracking-[0.16em] text-charcoal transition-colors hover:border-charcoal disabled:opacity-50"
-          >
-            {justAdded ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-gold" strokeWidth={1.6} />
-                {copy.addedToBag}
-              </>
-            ) : (
-              <>
-                <ShoppingBag className="h-3.5 w-3.5" strokeWidth={1.3} />
-                {copy.addToBag}
-              </>
-            )}
-          </button>
+          {/* Quantity control */}
+          {activeVariant && (
+            <div className="mt-4 flex items-center justify-between border border-sand bg-white px-3.5 py-2 text-xs">
+              <span className="uppercase tracking-[0.14em] text-taupe">
+                {locale === 'ar' ? 'الكمية' : locale === 'en' ? 'Quantity' : 'Quantité'}
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  className="flex h-7 w-7 items-center justify-center border border-sand text-charcoal hover:border-charcoal"
+                  aria-label="Diminuer"
+                >
+                  <Minus className="h-3 w-3" strokeWidth={1.4} />
+                </button>
+                <span className="min-w-[1.5rem] text-center font-medium tabular-nums">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setQuantity((q) => Math.min(10, activeVariant.stock_quantity, q + 1))
+                  }
+                  className="flex h-7 w-7 items-center justify-center border border-sand text-charcoal hover:border-charcoal"
+                  aria-label="Augmenter"
+                >
+                  <Plus className="h-3 w-3" strokeWidth={1.4} />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Direct 1-Step Algerian COD Form */}
-        <div className="pt-2">
+        <div className="pt-1">
           <CodOrderForm
-            items={orderItems}
+            productId={product.id}
+            productName={product.name_fr}
+            unitPrice={product.price_dzd}
+            variantId={activeVariant?.id ?? null}
+            colorName={activeColor?.nameFr ?? ''}
+            sizeEu={selectedSize}
+            quantity={quantity}
             wilayas={wilayas}
             whatsappNumber={whatsappNumber}
-            selectionError={!selectedSize ? copy.selectSizeFirst : null}
+            selectionError={!activeVariant ? copy.selectSizeFirst : null}
             onContinue={onCloseModal}
           />
         </div>

@@ -1,0 +1,2 @@
+# Local Wrangler dev secrets (copy to .dev.vars — never commit .dev.vars)
+JWT_SECRET=dev-only-change-me-use-at-least-32-random-characters-for-alyria

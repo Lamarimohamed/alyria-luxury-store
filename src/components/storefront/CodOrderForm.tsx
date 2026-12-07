@@ -1,13 +1,6 @@
-'use client'
-
-import React, { useEffect, useMemo, useRef, useState, useTransition } from 'react'
-import { useRouter } from 'next/navigation'
-import { Check, MessageCircle, Truck, Building2 } from 'lucide-react'
-import {
-  submitCodOrder,
-  type ConfirmedOrderPayload,
-  type OrderItemInput,
-} from '@/actions/orders'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Building2, Check, MessageCircle, Search, Truck } from 'lucide-react'
+import { ApiError, storeApi } from '@/lib/api'
 import {
   buildProductWhatsAppUrl,
   formatDZD,
@@ -16,33 +9,39 @@ import {
 } from '@/lib/format'
 import { UI_COPY } from '@/lib/i18n'
 import { trackMetaPurchase } from '@/lib/meta-pixel'
-import type { StorefrontWilaya } from '@/lib/storefront-data'
+import type { DeliveryType, OrderReceipt, StoreWilaya } from '@/lib/types'
 import { useStorefront } from './StorefrontProvider'
 
 interface CodOrderFormProps {
-  items: Array<
-    OrderItemInput & {
-      productName: string
-      unitPrice: number
-    }
-  >
-  wilayas: StorefrontWilaya[]
+  productId: string
+  productName: string
+  unitPrice: number
+  variantId: string | null
+  colorName: string
+  sizeEu: number | null
+  quantity: number
+  wilayas: StoreWilaya[]
   whatsappNumber: string
   selectionError?: string | null
-  onOrderConfirmed?: (order: ConfirmedOrderPayload) => void
+  onOrderConfirmed?: (order: OrderReceipt) => void
   onContinue?: () => void
 }
 
 export function CodOrderForm({
-  items,
+  productId,
+  productName,
+  unitPrice,
+  variantId,
+  colorName,
+  sizeEu,
+  quantity,
   wilayas,
   whatsappNumber,
   selectionError,
   onOrderConfirmed,
   onContinue,
 }: CodOrderFormProps) {
-  const { locale, trafficSource } = useStorefront()
-  const router = useRouter()
+  const { locale, trafficSource, refreshBootstrap } = useStorefront()
   const copy = UI_COPY[locale]
   const formLoadedAtRef = useRef<number>(0)
 
@@ -50,88 +49,77 @@ export function CodOrderForm({
     formLoadedAtRef.current = Date.now()
   }, [])
 
-  const defaultWilayaId = useMemo(() => {
+  const defaultWilayaCode = useMemo(() => {
     const alger = wilayas.find((w) => w.code === '16')
-    return alger?.id ?? wilayas[0]?.id ?? ''
+    return alger?.code ?? wilayas[0]?.code ?? ''
   }, [wilayas])
 
   const [customerName, setCustomerName] = useState('')
   const [phone, setPhone] = useState('')
-  const [wilayaId, setWilayaId] = useState(defaultWilayaId)
-  const [deliveryType, setDeliveryType] = useState<'stop-desk' | 'domicile'>('domicile')
+  const [wilayaCode, setWilayaCode] = useState(defaultWilayaCode)
+  const [wilayaQuery, setWilayaQuery] = useState('')
+  const [wilayaDropdownOpen, setWilayaDropdownOpen] = useState(false)
+  const [deliveryType, setDeliveryType] = useState<DeliveryType>('home')
   const [commune, setCommune] = useState('')
   const [customerNote, setCustomerNote] = useState('')
   const [honeypotWebsite, setHoneypotWebsite] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrderPayload | null>(null)
-  const [isPending, startTransition] = useTransition()
+  const [confirmedOrder, setConfirmedOrder] = useState<OrderReceipt | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!wilayaCode && defaultWilayaCode) {
+      setWilayaCode(defaultWilayaCode)
+    }
+  }, [defaultWilayaCode, wilayaCode])
 
   const selectedWilaya = useMemo(
-    () => wilayas.find((w) => w.id === wilayaId) ?? null,
-    [wilayas, wilayaId],
+    () => wilayas.find((w) => w.code === wilayaCode) ?? null,
+    [wilayas, wilayaCode],
   )
 
-  const subtotal = useMemo(
-    () => items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
-    [items],
-  )
+  const filteredWilayas = useMemo(() => {
+    const q = wilayaQuery.trim().toLowerCase()
+    if (!q) return wilayas
+    return wilayas.filter(
+      (w) =>
+        w.code.includes(q) ||
+        w.name_fr.toLowerCase().includes(q) ||
+        w.name_ar.toLowerCase().includes(q),
+    )
+  }, [wilayas, wilayaQuery])
 
-  const deliveryFee = useMemo(() => {
-    if (!selectedWilaya) return 0
-    return deliveryType === 'stop-desk'
-      ? selectedWilaya.stopDeskFee
-      : selectedWilaya.homeDeliveryFee
-  }, [selectedWilaya, deliveryType])
-
+  const subtotal = unitPrice * quantity
+  const deliveryFee = selectedWilaya
+    ? deliveryType === 'stop_desk'
+      ? selectedWilaya.stop_desk_price_dzd
+      : selectedWilaya.home_delivery_price_dzd
+    : 0
   const totalAmount = subtotal + deliveryFee
 
-  const whatsappDirectUrl = useMemo(() => {
-    if (items.length === 1) {
-      const first = items[0]
-      return buildProductWhatsAppUrl({
+  const whatsappDirectUrl = useMemo(
+    () =>
+      buildProductWhatsAppUrl({
         whatsappNumber,
-        productName: first.productName,
-        color: first.color,
-        size: first.size || 'À préciser',
-        price: first.unitPrice,
-        quantity: first.quantity,
-        wilaya: selectedWilaya?.displayLabel,
-        deliveryType,
-      })
-    }
-    const lines = [
-      'Bonjour ALYRIA,',
-      'Je souhaite commander :',
-      ...items.map(
-        (i) =>
-          `- ${i.productName} (${i.color}, T.${i.size}, ×${i.quantity}) — ${formatDZD(
-            i.unitPrice * i.quantity,
-            'fr',
-          )}`,
-      ),
-    ]
-    if (selectedWilaya) {
-      lines.push(`- Wilaya : ${selectedWilaya.displayLabel}`)
-      lines.push(
-        `- Livraison : ${deliveryType === 'stop-desk' ? 'Stop Desk' : 'À Domicile'} (${formatDZD(
-          deliveryFee,
-          'fr',
-        )})`,
-      )
-    }
-    lines.push(`- Total : ${formatDZD(totalAmount, 'fr')}`)
-    return `https://wa.me/${toWhatsAppInternational(whatsappNumber)}?text=${encodeURIComponent(
-      lines.join('\n'),
-    )}`
-  }, [items, whatsappNumber, selectedWilaya, deliveryType, deliveryFee, totalAmount])
+        productName,
+        color: colorName || 'Noir',
+        size: sizeEu ? String(sizeEu) : 'À préciser',
+        price: unitPrice,
+        quantity,
+        wilaya: selectedWilaya ? `${selectedWilaya.code} - ${selectedWilaya.name_fr}` : undefined,
+        deliveryType: deliveryType === 'stop_desk' ? 'stop-desk' : 'domicile',
+      }),
+    [whatsappNumber, productName, colorName, sizeEu, unitPrice, quantity, selectedWilaya, deliveryType],
+  )
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitting) return
     setFormError(null)
 
-    if (selectionError) {
-      setFormError(selectionError)
+    if (selectionError || !variantId || !sizeEu) {
+      setFormError(selectionError || copy.selectSizeFirst)
       return
     }
 
@@ -152,8 +140,8 @@ export function CodOrderForm({
             ? 'Enter a valid Algerian mobile number (10 digits starting with 05, 06, or 07).'
             : 'Numéro algérien invalide (10 chiffres commençant par 05, 06 ou 07).'
     }
-    if (!wilayaId) {
-      nextErrors.wilayaId =
+    if (!wilayaCode) {
+      nextErrors.wilayaCode =
         locale === 'ar'
           ? 'يرجى اختيار الولاية.'
           : locale === 'en'
@@ -174,47 +162,44 @@ export function CodOrderForm({
       return
     }
     setFieldErrors({})
+    setSubmitting(true)
 
-    startTransition(async () => {
-      const res = await submitCodOrder({
-        customerName,
-        phone,
-        wilayaId,
-        deliveryType,
-        commune,
-        customerNote: customerNote || undefined,
-        locale,
-        source: trafficSource,
+    try {
+      const res = await storeApi.createOrder({
+        product_id: productId,
+        variant_id: variantId,
+        quantity,
+        customer_name: customerName.trim(),
+        customer_phone: phone.trim(),
+        wilaya_code: wilayaCode,
+        commune: commune.trim(),
+        delivery_type: deliveryType,
+        customer_note: customerNote.trim() || undefined,
+        utm_source: trafficSource,
         website: honeypotWebsite,
-        formLoadedAt: formLoadedAtRef.current,
-        items: items.map((i) => ({
-          productId: i.productId,
-          color: i.color,
-          size: i.size,
-          quantity: i.quantity,
-        })),
+        form_loaded_at: formLoadedAtRef.current,
       })
 
-      if (!res.ok) {
-        setFormError(res.error)
-        if (res.fieldErrors) {
-          setFieldErrors(res.fieldErrors)
-        }
-        return
-      }
-
       trackMetaPurchase({
-        orderRef: res.order.orderRef,
-        totalAmount: res.order.totalAmount,
-        contentIds: items.map((i) => i.productId),
-        contentName: res.order.productSummary,
-        numItems: items.reduce((sum, i) => sum + i.quantity, 0),
+        orderRef: res.order.order_number,
+        totalAmount: res.order.total_dzd,
+        contentIds: [productId],
+        contentName: `${res.order.product_snapshot_name} (${res.order.color_name}, T.${res.order.size_eu})`,
+        numItems: res.order.quantity,
       })
 
       setConfirmedOrder(res.order)
       onOrderConfirmed?.(res.order)
-      router.refresh()
-    })
+      void refreshBootstrap()
+    } catch (err) {
+      setFormError(
+        err instanceof ApiError
+          ? err.message
+          : 'Impossible d’enregistrer votre commande pour le moment.',
+      )
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   if (confirmedOrder) {
@@ -222,12 +207,12 @@ export function CodOrderForm({
       whatsappNumber,
     )}?text=${encodeURIComponent(
       [
-        `Bonjour ALYRIA, je viens de passer la commande ${confirmedOrder.orderRef}.`,
-        `Articles : ${confirmedOrder.productSummary}`,
-        `Wilaya : ${confirmedOrder.wilayaLabel} (${
-          confirmedOrder.deliveryType === 'stop-desk' ? 'Stop Desk' : 'À Domicile'
+        `Bonjour ALYRIA, je viens de passer la commande ${confirmedOrder.order_number}.`,
+        `Modèle : ${confirmedOrder.product_snapshot_name} (${confirmedOrder.color_name}, T.${confirmedOrder.size_eu}, ×${confirmedOrder.quantity})`,
+        `Wilaya : ${confirmedOrder.wilaya_label} (${
+          confirmedOrder.delivery_type === 'stop_desk' ? 'Stop Desk' : 'À Domicile'
         })`,
-        `Total COD : ${formatDZD(confirmedOrder.totalAmount, 'fr')}`,
+        `Total COD : ${formatDZD(confirmedOrder.total_dzd, 'fr')}`,
       ].join('\n'),
     )}`
 
@@ -238,18 +223,14 @@ export function CodOrderForm({
             <Check className="h-4 w-4" strokeWidth={1.5} />
           </span>
           <div>
-            <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-gold">
-              ALYRIA
-            </p>
+            <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-gold">ALYRIA</p>
             <h3 className="font-serif text-2xl font-normal text-charcoal">
               {copy.orderConfirmedTitle}
             </h3>
           </div>
         </div>
 
-        <p className="mb-5 text-sm leading-relaxed text-taupe">
-          {copy.orderConfirmedSubtitle}
-        </p>
+        <p className="mb-5 text-sm leading-relaxed text-taupe">{copy.orderConfirmedSubtitle}</p>
 
         <div className="mb-5 border border-sand bg-ivory p-4 text-sm">
           <div className="flex items-center justify-between border-b border-sand pb-3">
@@ -257,25 +238,29 @@ export function CodOrderForm({
               {copy.orderRefLabel}
             </span>
             <span className="font-semibold tracking-[0.06em] text-charcoal tabular-nums">
-              {confirmedOrder.orderRef}
+              {confirmedOrder.order_number}
             </span>
           </div>
           <div className="mt-3 space-y-1.5 text-xs text-taupe">
             <div className="flex justify-between gap-4">
               <span>{copy.fullName}</span>
-              <span className="text-charcoal">{confirmedOrder.customerName}</span>
+              <span className="text-charcoal">{confirmedOrder.customer_name}</span>
             </div>
             <div className="flex justify-between gap-4">
               <span>{copy.phone}</span>
-              <span className="text-charcoal tabular-nums">{confirmedOrder.phone}</span>
+              <span className="text-charcoal tabular-nums">{confirmedOrder.customer_phone}</span>
             </div>
             <div className="flex justify-between gap-4">
               <span>{copy.wilaya}</span>
-              <span className="text-charcoal">{confirmedOrder.wilayaLabel}</span>
+              <span className="text-charcoal">{confirmedOrder.wilaya_label}</span>
             </div>
             <div className="flex justify-between gap-4">
               <span>{copy.summaryProduct}</span>
-              <span className="text-end text-charcoal">{confirmedOrder.productSummary}</span>
+              <span className="text-end text-charcoal">
+                {confirmedOrder.product_snapshot_name} ({confirmedOrder.color_name}, EU{' '}
+                {confirmedOrder.size_eu}
+                {confirmedOrder.quantity > 1 ? ` ×${confirmedOrder.quantity}` : ''})
+              </span>
             </div>
           </div>
           <div className="mt-3 flex items-center justify-between border-t border-sand pt-3">
@@ -283,7 +268,7 @@ export function CodOrderForm({
               {copy.summaryTotal}
             </span>
             <span className="font-serif text-xl text-charcoal tabular-nums">
-              {formatDZD(confirmedOrder.totalAmount, locale)}
+              {formatDZD(confirmedOrder.total_dzd, locale)}
             </span>
           </div>
         </div>
@@ -334,11 +319,11 @@ export function CodOrderForm({
       )}
 
       <div className="space-y-4">
-        {/* Hidden honeypot field — invisible to human visitors, traps automated bots */}
+        {/* Hidden honeypot field — traps bots without adding CAPTCHA friction */}
         <div aria-hidden="true" className="sr-only">
-          <label htmlFor="alyria-website-field">Website</label>
+          <label htmlFor="alyria-website-hp">Website</label>
           <input
-            id="alyria-website-field"
+            id="alyria-website-hp"
             name="website"
             type="text"
             tabIndex={-1}
@@ -386,24 +371,69 @@ export function CodOrderForm({
           </div>
         </div>
 
-        <div>
+        {/* Searchable 58-Wilaya Dropdown */}
+        <div className="relative">
           <label className="mb-1.5 block text-[11px] font-medium uppercase tracking-[0.14em] text-taupe">
             {copy.wilaya} *
           </label>
-          <select
-            value={wilayaId}
-            onChange={(e) => setWilayaId(e.target.value)}
-            className="w-full border border-sand bg-white px-3.5 py-2.5 text-sm text-charcoal focus:border-charcoal focus:outline-none"
+          <button
+            type="button"
+            onClick={() => setWilayaDropdownOpen((o) => !o)}
+            className="flex w-full items-center justify-between border border-sand bg-white px-3.5 py-2.5 text-start text-sm text-charcoal focus:border-charcoal focus:outline-none"
           >
-            <option value="">{copy.selectWilaya}</option>
-            {wilayas.map((w) => (
-              <option key={w.id} value={w.id}>
-                {locale === 'ar' ? `${w.code} - ${w.nameAr}` : `${w.code} - ${w.name}`}
-              </option>
-            ))}
-          </select>
-          {fieldErrors.wilayaId && (
-            <p className="mt-1 text-[11px] text-crimson">{fieldErrors.wilayaId}</p>
+            <span>
+              {selectedWilaya
+                ? locale === 'ar'
+                  ? `${selectedWilaya.code} - ${selectedWilaya.name_ar}`
+                  : `${selectedWilaya.code} - ${selectedWilaya.name_fr}`
+                : copy.selectWilaya}
+            </span>
+            <Search className="h-3.5 w-3.5 text-taupe" strokeWidth={1.4} />
+          </button>
+
+          {wilayaDropdownOpen && (
+            <div className="absolute z-30 mt-1 w-full border border-charcoal bg-white shadow-sm">
+              <div className="border-b border-sand p-2">
+                <input
+                  type="text"
+                  value={wilayaQuery}
+                  onChange={(e) => setWilayaQuery(e.target.value)}
+                  placeholder={locale === 'ar' ? 'ابحثي برقم أو اسم الولاية...' : 'Rechercher une wilaya (ex: 16, Alger, Oran)...'}
+                  autoFocus
+                  className="w-full border border-sand bg-ivory px-3 py-1.5 text-xs text-charcoal focus:border-charcoal focus:outline-none"
+                />
+              </div>
+              <ul className="max-h-52 overflow-y-auto divide-y divide-sand/50">
+                {filteredWilayas.map((w) => {
+                  const active = w.code === wilayaCode
+                  return (
+                    <li key={w.code}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWilayaCode(w.code)
+                          setWilayaDropdownOpen(false)
+                          setWilayaQuery('')
+                        }}
+                        className={`flex w-full items-center justify-between px-3.5 py-2 text-start text-xs transition-colors ${
+                          active ? 'bg-charcoal text-ivory' : 'text-charcoal hover:bg-linen'
+                        }`}
+                      >
+                        <span>
+                          {locale === 'ar' ? `${w.code} - ${w.name_ar}` : `${w.code} - ${w.name_fr}`}
+                        </span>
+                        <span className={`tabular-nums ${active ? 'text-ivory/80' : 'text-taupe'}`}>
+                          {formatDZD(w.home_delivery_price_dzd, locale)}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
+          {fieldErrors.wilayaCode && (
+            <p className="mt-1 text-[11px] text-crimson">{fieldErrors.wilayaCode}</p>
           )}
         </div>
 
@@ -414,9 +444,9 @@ export function CodOrderForm({
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => setDeliveryType('stop-desk')}
+              onClick={() => setDeliveryType('stop_desk')}
               className={`flex flex-col items-start border px-3.5 py-3 text-start transition-colors ${
-                deliveryType === 'stop-desk'
+                deliveryType === 'stop_desk'
                   ? 'border-charcoal bg-linen text-charcoal'
                   : 'border-sand bg-white text-taupe hover:border-taupe'
               }`}
@@ -426,15 +456,15 @@ export function CodOrderForm({
                 {copy.stopDesk}
               </span>
               <span className="mt-1 text-xs tabular-nums text-taupe">
-                {selectedWilaya ? formatDZD(selectedWilaya.stopDeskFee, locale) : '—'}
+                {selectedWilaya ? formatDZD(selectedWilaya.stop_desk_price_dzd, locale) : '—'}
               </span>
             </button>
 
             <button
               type="button"
-              onClick={() => setDeliveryType('domicile')}
+              onClick={() => setDeliveryType('home')}
               className={`flex flex-col items-start border px-3.5 py-3 text-start transition-colors ${
-                deliveryType === 'domicile'
+                deliveryType === 'home'
                   ? 'border-charcoal bg-linen text-charcoal'
                   : 'border-sand bg-white text-taupe hover:border-taupe'
               }`}
@@ -444,7 +474,7 @@ export function CodOrderForm({
                 {copy.homeDelivery}
               </span>
               <span className="mt-1 text-xs tabular-nums text-taupe">
-                {selectedWilaya ? formatDZD(selectedWilaya.homeDeliveryFee, locale) : '—'}
+                {selectedWilaya ? formatDZD(selectedWilaya.home_delivery_price_dzd, locale) : '—'}
               </span>
             </button>
           </div>
@@ -475,7 +505,7 @@ export function CodOrderForm({
             value={customerNote}
             onChange={(e) => setCustomerNote(e.target.value)}
             placeholder={copy.notePlaceholder}
-            className="w-full border border-sand bg-white px-3.5 py-2 text-sm text-charcoal placeholder:text-taupe/55 focus:border-charcoal focus:outline-none"
+            className="w-full border border-sand bg-white px-3.5 py-2.5 text-sm text-charcoal placeholder:text-taupe/55 focus:border-charcoal focus:outline-none"
           />
         </div>
 
@@ -484,18 +514,14 @@ export function CodOrderForm({
           <div className="space-y-2 text-xs">
             <div className="flex items-center justify-between text-taupe">
               <span>{copy.summaryProduct}</span>
-              <span className="text-charcoal tabular-nums">
-                {formatDZD(subtotal, locale)}
-              </span>
+              <span className="text-charcoal tabular-nums">{formatDZD(subtotal, locale)}</span>
             </div>
             <div className="flex items-center justify-between text-taupe">
               <span>
                 {copy.summaryDelivery}
                 {selectedWilaya ? ` (${selectedWilaya.code})` : ''}
               </span>
-              <span className="text-charcoal tabular-nums">
-                {formatDZD(deliveryFee, locale)}
-              </span>
+              <span className="text-charcoal tabular-nums">{formatDZD(deliveryFee, locale)}</span>
             </div>
             <div className="flex items-baseline justify-between border-t border-sand pt-2.5">
               <span className="text-[11px] font-medium uppercase tracking-[0.12em] text-charcoal">
@@ -511,10 +537,10 @@ export function CodOrderForm({
         <div className="space-y-2.5 pt-1">
           <button
             type="submit"
-            disabled={isPending}
+            disabled={submitting}
             className="w-full border border-charcoal bg-charcoal px-6 py-3.5 text-xs font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-charcoal/90 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isPending ? copy.submitting : copy.orderNow}
+            {submitting ? copy.submitting : copy.orderNow}
           </button>
 
           <a

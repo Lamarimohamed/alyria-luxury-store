@@ -1,0 +1,26 @@
+name = "alyria-api"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+# D1 Database — create with: wrangler d1 create alyria-db
+# Then replace database_id below with the returned UUID before deploying.
+[[d1_databases]]
+binding = "DB"
+database_name = "alyria-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# R2 Media Bucket — create with: wrangler r2 bucket create alyria-media
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "alyria-media"
+
+# Worker secret (NEVER commit real values here):
+#   Local dev:  copy .dev.vars.example -> .dev.vars
+#   Production: wrangler secret put JWT_SECRET
