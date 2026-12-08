@@ -13,7 +13,7 @@ enabled = true
 [[d1_databases]]
 binding = "DB"
 database_name = "alyria-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "bbd2b29c-f5a3-4363-b64a-69577fb6ef00"
 migrations_dir = "migrations"
 
 # R2 Media Bucket — create with: wrangler r2 bucket create alyria-media
